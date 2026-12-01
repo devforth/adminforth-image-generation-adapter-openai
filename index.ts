@@ -163,7 +163,8 @@ export default class ImageGenerationAdapterOpenAI implements ImageGenerationAdap
           if (fileUrl.startsWith('http')) {
             let responseImage;
             try {
-              responseImage = await axios.get(fileUrl, { responseType: 'arraybuffer' });
+              // an allowed host could redirect to an internal address, so redirects are not followed
+              responseImage = await axios.get(fileUrl, { responseType: 'arraybuffer', maxRedirects: 0 });
               if (responseImage.status >= 300 && responseImage.status < 400) {
                 throw new Error(`Failed to fetch image from URL: ${fileUrl}, status: ${responseImage.status}. Redirects are not allowed.`);
               }
