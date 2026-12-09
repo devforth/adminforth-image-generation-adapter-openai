@@ -1,6 +1,4 @@
 import type { AdapterOptions } from "./types.js";
-import FormData from 'form-data';
-import axios from 'axios';
 import { fileTypeFromBuffer } from 'file-type';
 import type { ImageGenerationAdapter } from "adminforth";
 import { afLogger, checkIfLinkInAllowedHosts } from "adminforth";
@@ -115,25 +113,21 @@ export default class ImageGenerationAdapterOpenAI implements ImageGenerationAdap
     process.env.HEAVY_DEBUG && console.log('Generating image with prompt:', 
       this.stripLargeValuesInAnyObject(inputFiles), prompt, n, size);
 
-    const headers = {
-      Authorization: `Bearer ${this.options.openAiApiKey}`,
-      'Content-Type': 'application/json',
-    };
+    const authorization = `Bearer ${this.options.openAiApiKey}`;
 
     const model = this.options.model;
 
     if (inputFiles.length === 0) {
-      let response;
-      try {
-        response = await axios.post(
-          'https://api.openai.com/v1/images/generations',
-          { prompt, model, n, size, ...(this.options.extraParams || {}) },
-          { headers }
-        );
-      } catch (error) {
-        return { error: error.response.data.error.message };
+      const response = await fetch('https://api.openai.com/v1/images/generations', {
+        method: 'POST',
+        headers: { Authorization: authorization, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ prompt, model, n, size, ...(this.options.extraParams || {}) }),
+      });
+      const responseBody = await response.json();
+      if (!response.ok) {
+        return { error: responseBody.error.message };
       }
-      const images = response.data?.data ?? [];
+      const images = responseBody.data ?? [];
       const imageURLs = images.map((item: any) => {
         if (item.url) {
           return item.url;
@@ -154,59 +148,56 @@ export default class ImageGenerationAdapterOpenAI implements ImageGenerationAdap
 
       if (this.options.extraParams) {
         for (const [key, value] of Object.entries(this.options.extraParams)) {
-          formData.append(key, value);
+          formData.append(key, String(value));
         }
       }
         for (let i = 0; i < inputFiles.length; i++) {
           const fileUrl = inputFiles[i];
           checkIfLinkInAllowedHosts(fileUrl, this.options.attachImagesAllowedHosts);
+          let imageBytes: BlobPart;
           if (fileUrl.startsWith('http')) {
-            let responseImage;
             try {
               // an allowed host could redirect to an internal address, so redirects are not followed
-              responseImage = await axios.get(fileUrl, { responseType: 'arraybuffer', maxRedirects: 0 });
-              if (responseImage.status >= 300 && responseImage.status < 400) {
-                throw new Error(`Failed to fetch image from URL: ${fileUrl}, status: ${responseImage.status}. Redirects are not allowed.`);
+              const responseImage = await fetch(fileUrl, { redirect: 'manual' });
+              // a redirect comes back as its 3xx response and fails here too
+              if (!responseImage.ok) {
+                throw new Error(`Failed to fetch image from URL: ${fileUrl}, status: ${responseImage.status}`);
               }
+              imageBytes = await responseImage.arrayBuffer();
             } catch (error) {
               console.error('Error fetching input file:', error);
               return { error: `Error attaching input files` };
             }
-            const base64Data = Buffer.from(responseImage.data, 'binary').toString('base64');
-            const buffer = Buffer.from(base64Data, 'base64');
-            formData.append('image[]', buffer, { filename: `image_${i + 1}.png`, contentType: 'image/png' });
           } else if (fileUrl.startsWith('data:')) {
-            const base64Data = fileUrl.split(',')[1];
-            const buffer = Buffer.from(base64Data, 'base64');
-            formData.append('image[]', buffer, { filename: `image_${i + 1}.png`, contentType: 'image/png' });
+            imageBytes = new Uint8Array(Buffer.from(fileUrl.split(',')[1], 'base64'));
           } else {
             throw new Error(`Unsupported file URL for attachment, it should be an absolute URL strating with http or a data URL, but got: ${fileUrl}`);
           }
+          formData.append('image[]', new Blob([imageBytes], { type: 'image/png' }), `image_${i + 1}.png`);
         }
-      const editHeaders = {
-        Authorization: `Bearer ${this.options.openAiApiKey}`,
-        ...formData.getHeaders(),
-      };
 
       try {
-        const editResponse = await axios.post(
-          'https://api.openai.com/v1/images/edits',
-          formData,
-          { headers: editHeaders }
-        );
-        process.env.HEAVY_DEBUG && console.log('✏️ Edit response:', JSON.stringify( this.stripLargeValuesInAnyObject(editResponse.data)));
+        // fetch sets the multipart Content-Type with its boundary itself
+        const editResponse = await fetch('https://api.openai.com/v1/images/edits', {
+          method: 'POST',
+          headers: { Authorization: authorization },
+          body: formData,
+        });
+        const editResponseBody = await editResponse.json();
+        if (!editResponse.ok) {
+          throw new Error(`status ${editResponse.status}: ${editResponseBody.error.message}`);
+        }
+        process.env.HEAVY_DEBUG && console.log('✏️ Edit response:', JSON.stringify( this.stripLargeValuesInAnyObject(editResponseBody)));
         return {
           imageURLs: await Promise.all(
-            editResponse.data.data.map(async (image: any) => {
+            editResponseBody.data.map(async (image: any) => {
               const mimeTipe = await this.guessMimeTypeByB64(image.b64_json);
               return `data:${mimeTipe};base64,${image.b64_json}`
             }),
           ),
         }
       } catch (error) {
-        const status = error.response?.status;
-        const apiMessage = error.response?.data?.error?.message ?? error.message;
-        console.error(`Error editing image (status ${status}): ${apiMessage}`); 
+        console.error(`Error editing image: ${error.message}`);
         return { error: `Error generating image: ${error.message}` };
       }
       
