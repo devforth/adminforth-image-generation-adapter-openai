@@ -153,10 +153,10 @@ export default class ImageGenerationAdapterOpenAI implements ImageGenerationAdap
       }
         for (let i = 0; i < inputFiles.length; i++) {
           const fileUrl = inputFiles[i];
-          checkIfLinkInAllowedHosts(fileUrl, this.options.attachImagesAllowedHosts);
           let imageBytes: BlobPart;
           if (fileUrl.startsWith('http')) {
             try {
+              checkIfLinkInAllowedHosts(fileUrl, this.options.attachImagesAllowedHosts);
               // an allowed host could redirect to an internal address, so redirects are not followed
               const responseImage = await fetch(fileUrl, { redirect: 'manual' });
               // a redirect comes back as its 3xx response and fails here too
@@ -166,7 +166,7 @@ export default class ImageGenerationAdapterOpenAI implements ImageGenerationAdap
               imageBytes = await responseImage.arrayBuffer();
             } catch (error) {
               console.error('Error fetching input file:', error);
-              return { error: `Error attaching input files` };
+              return { error: `Error attaching input files: ${error instanceof Error ? error.message : String(error)}` };
             }
           } else if (fileUrl.startsWith('data:')) {
             imageBytes = new Uint8Array(Buffer.from(fileUrl.split(',')[1], 'base64'));

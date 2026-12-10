@@ -1,6 +1,7 @@
 import { afterAll, afterEach, beforeAll, expect, it, vi } from 'vitest';
 import http from 'node:http';
 import type { AddressInfo } from 'node:net';
+import { checkIfLinkInAllowedHosts } from 'adminforth';
 
 // the attachment host passes the allowlist, the tests are about what is fetched and sent
 vi.mock('adminforth', () => ({ afLogger: { warn: vi.fn() }, checkIfLinkInAllowedHosts: vi.fn() }));
@@ -58,7 +59,7 @@ it('does not follow a redirect of an attachment URL, as an allowed host could le
 
   const result = await adapter.generate({ prompt: 'a cat', inputFiles: [`${baseUrl}/redirect`] });
 
-  expect(result).toEqual({ error: 'Error attaching input files' });
+  expect(result).toEqual({ error: expect.stringMatching(/^Error attaching input files: .*status: 302$/) });
   expect(internalHits).toBe(0);
   expect(openAiCalls).toEqual([]);
 });
@@ -105,4 +106,19 @@ it('returns the OpenAI error message when generation is rejected', async () => {
   const adapter = new ImageGenerationAdapterOpenAI({ openAiApiKey: 'test-key' });
 
   expect(await adapter.generate({ prompt: 'a cat' })).toEqual({ error: 'Your prompt was rejected' });
+});
+
+it('checks the allowlist only for downloaded attachments and returns a refused host as an error', async () => {
+  // like core: with an allowlist set, a URL without an allowed host (a data: URL has none) is refused
+  vi.mocked(checkIfLinkInAllowedHosts).mockImplementation((url, hosts) => {
+    if (hosts?.length) throw new Error(`Attachment host of ${url} is not in attachImagesAllowedHosts`);
+  });
+  const openAiCalls = mockOpenAi(() => Response.json({ data: [{ b64_json: PNG_B64 }] }));
+  const adapter = new ImageGenerationAdapterOpenAI({ openAiApiKey: 'test-key', attachImagesAllowedHosts: ['cdn.test'] });
+
+  expect(await adapter.generate({ prompt: 'a cat', inputFiles: ['data:image/png;base64,AAEC'] }))
+    .toEqual({ imageURLs: [`data:image/png;base64,${PNG_B64}`] });
+  expect(await adapter.generate({ prompt: 'a cat', inputFiles: [`${baseUrl}/image`] }))
+    .toEqual({ error: expect.stringMatching(/^Error attaching input files: .*not in attachImagesAllowedHosts$/) });
+  expect(openAiCalls).toHaveLength(1);
 });
